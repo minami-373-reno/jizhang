@@ -12,37 +12,37 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      - name: Prepare Android SDK
+        continue-on-error: true
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK" > local.properties
+          mkdir -p "$SDK/licenses" || true
+          printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$SDK/licenses/android-sdk-license" || true
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-
       - name: Run unit tests
         id: tests
         continue-on-error: true
         run: |
           set -o pipefail
           gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
-
       - name: Build debug APK
         id: apk
         continue-on-error: true
         run: |
           set -o pipefail
           gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
-
       - name: Upload APK
         if: steps.apk.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -50,20 +50,23 @@ jobs:
           name: qingjizhang-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
       - name: Publish error summary
         if: always() && (steps.apk.outcome != 'success' || steps.tests.outcome != 'success')
         run: |
           mkdir -p ci-out
           {
-            echo "apk=${{ steps.apk.outcome }} tests=${{ steps.tests.outcome }}"
+            echo "apk=${{ steps.apk.outcome }} tests=${{ steps.tests.outcome }} home=$ANDROID_HOME"
+            ls "$ANDROID_HOME" "$ANDROID_HOME/platforms" 2>/dev/null || true
             for f in test.log build.log; do
               [ -f "$f" ] || continue
               echo "===== $f ====="
-              grep -n -E "^(e: |> Task .*FAILED|FAILURE|What went wrong|.*error:|Could not |Caused by:|Execution failed|> )" "$f" | head -100
+              grep -n -E "(^e: |^> Task .*FAILED|FAILURE|What went wrong|error:|Could not |Caused by:|Execution failed|There were failing tests)" "$f" | head -150
               echo "----- tail -----"
-              tail -30 "$f"
+              tail -60 "$f"
             done
+            if ls app/build/test-results/testDebugUnitTest/*.xml > /dev/null 2>&1; then
+              grep -h -A4 "<failure" app/build/test-results/testDebugUnitTest/*.xml | head -100
+            fi
           } > ci-out/error-summary.txt
           cat ci-out/error-summary.txt
           git config user.email "ci@qingjizhang.local"
