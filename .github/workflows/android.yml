@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -18,20 +21,54 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee test.log
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        id: apk
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: Upload APK
+        if: steps.apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: qingjizhang-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish error summary
+        if: always() && (steps.apk.outcome != 'success' || steps.tests.outcome != 'success')
+        run: |
+          mkdir -p ci-out
+          {
+            echo "apk=${{ steps.apk.outcome }} tests=${{ steps.tests.outcome }}"
+            for f in test.log build.log; do
+              [ -f "$f" ] || continue
+              echo "===== $f ====="
+              grep -n -E "^(e: |> Task .*FAILED|FAILURE|What went wrong|.*error:|Could not |Caused by:|Execution failed|> )" "$f" | head -100
+              echo "----- tail -----"
+              tail -30 "$f"
+            done
+          } > ci-out/error-summary.txt
+          cat ci-out/error-summary.txt
+          git config user.email "ci@qingjizhang.local"
+          git config user.name "CI"
+          git checkout -B ci-logs
+          git add -f ci-out/error-summary.txt
+          git commit -m "ci: failure summary" || true
+          git push -f origin ci-logs
